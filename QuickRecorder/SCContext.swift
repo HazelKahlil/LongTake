@@ -597,11 +597,7 @@ class SCContext {
                 clearPendingRemux(qmaPath: qmaPath)
                 continue
             }
-            let manager = AudioPlayerManager(forOfflineExportOnly: true)
-            manager.loadAudioFiles(format: info.format, package: fileURL, encoder: info.encoder, saveMP3: info.exportMP3)
-            manager.sysVol = info.sysVol
-            manager.micVol = info.micVol
-            manager.saveFile(saveURL, saveAsMP3: info.exportMP3, sourceQMAPath: qmaPath, isRecovery: true)
+            QMAAudioExporter.save(package: fileURL, info: info, to: saveURL, sourceQMAPath: qmaPath, isRecovery: true)
         }
     }
 
@@ -855,15 +851,10 @@ class SCContext {
                         let fileURL = session.filePath.url
                         if let info = try? qmaPackageHandle.loadInfo(from: fileURL) {
                             markPendingRemux(qmaPath: session.filePath)
-                            let audioPlayerManager = AudioPlayerManager(forOfflineExportOnly: true)
-                            audioPlayerManager.loadAudioFiles(format: info.format, package: fileURL, encoder: info.encoder, saveMP3: info.exportMP3)
-                            audioPlayerManager.sysVol = info.sysVol
-                            audioPlayerManager.micVol = info.micVol
-                            let exportMP3 = info.exportMP3
-                            let format = exportMP3 ? "mp3" : info.format
+                            let format = info.exportMP3 ? "mp3" : info.format
                             let preferredSaveURL = fileURL.deletingPathExtension().appendingPathExtension(format)
                             let saveURL = nonCollidingDestinationURL(for: preferredSaveURL)
-                            audioPlayerManager.saveFile(saveURL, saveAsMP3: exportMP3, sourceQMAPath: session.filePath)
+                            QMAAudioExporter.save(package: fileURL, info: info, to: saveURL, sourceQMAPath: session.filePath)
                         } else {
                             showNotification(title: "Failed to save file".local, body: "Unable to read .qma metadata.", id: "quickrecorder.error.\(UUID().uuidString)")
                         }

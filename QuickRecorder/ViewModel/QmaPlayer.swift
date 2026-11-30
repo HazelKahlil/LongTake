@@ -431,14 +431,10 @@ class AudioPlayerManager: ObservableObject {
     private var fileEncoder = "aac"
     private var packageURL: URL?
     private var seekTime: Double = 0
-    private var panel = NSSavePanel()
-    private let offlineExportOnly: Bool
-    
-    init(forOfflineExportOnly: Bool = false) {
-        self.offlineExportOnly = forOfflineExportOnly
-        if !forOfflineExportOnly {
-            setupAudioEngine()
-        }
+    @MainActor private lazy var panel = NSSavePanel()
+
+    init() {
+        setupAudioEngine()
     }
 
     deinit {
@@ -609,46 +605,88 @@ class AudioPlayerManager: ObservableObject {
         audioFile2 = nil
     }
     
-    func export() {
+    @MainActor func export() {
         guard let packageURL = packageURL else { return }
         stop()
         let format = exportMP3 ? "mp3" : self.fileFormat
         showSavePanel(defaultFileName: "\(packageURL.deletingPathExtension().appendingPathExtension(format).lastPathComponent)", exportMP3: exportMP3) { url, saveAsMP3 in
-            if let url = url { self.saveFile(url, saveAsMP3: saveAsMP3) }
+            guard let url = url else { return }
+            let info = qmaPackageHandle.Info(format: self.fileFormat, encoder: self.fileEncoder,
+                                             exportMP3: saveAsMP3, sysVol: self.sysVol, micVol: self.micVol)
+            self.exporting = true
+            QMAAudioExporter.save(package: packageURL, info: info, to: url) {
+                self.exporting = false
+            }
         }
     }
-    
-    func saveFile(_ url: URL, saveAsMP3: Bool = false, sourceQMAPath: String? = nil, isRecovery: Bool = false) {
+
+    private func updateSysVol() {
+        playerNode1.volume = sysVol
+    }
+
+    private func updateMicVol() {
+        playerNode2.volume = micVol
+    }
+
+    @MainActor private func showSavePanel(defaultFileName: String, exportMP3: Bool, completion: @escaping (URL?, Bool) -> Void) {
+        panel.isReleasedWhenClosed = true
+        panel.nameFieldStringValue = defaultFileName
+        panel.canCreateDirectories = true
+        panel.title = "Export Recording".local
+
+        let checkBox = NSButton(checkboxWithTitle: "Export as MP3".local, target: self, action: #selector(checkBoxToggled(_:)))
+        checkBox.state = exportMP3 ? .on : .off
+
+        let accessoryView = NSView(frame: NSRect(x: 0, y: 0, width: checkBox.frame.width, height: checkBox.frame.height))
+        accessoryView.addSubview(checkBox)
+
+        panel.accessoryView = accessoryView
+
+        panel.begin { response in
+            if response == .OK {
+                let exportAsMP3 = (checkBox.state == .on)
+                completion(self.panel.url, exportAsMP3)
+            } else {
+                completion(nil, false)
+            }
+        }
+    }
+
+    @MainActor @objc private func checkBoxToggled(_ sender: NSButton) {
+        panel.close()
+        panel = NSSavePanel()
+        exportMP3.toggle()
+        export()
+    }
+}
+
+// Both recording finalization and crash recovery can run without a player or a save panel.
+enum QMAAudioExporter {
+    static func save(package: URL, info: qmaPackageHandle.Info, to url: URL,
+                     sourceQMAPath: String? = nil, isRecovery: Bool = false,
+                     onFinish: (() -> Void)? = nil) {
         var baseTargetURL = url
         if baseTargetURL.pathExtension.lowercased() == "mp3" {
             baseTargetURL = baseTargetURL.deletingPathExtension()
         }
-        if baseTargetURL.pathExtension.lowercased() != self.fileFormat.lowercased() {
-            baseTargetURL = baseTargetURL.appendingPathExtension(self.fileFormat)
+        if baseTargetURL.pathExtension.lowercased() != info.format.lowercased() {
+            baseTargetURL = baseTargetURL.appendingPathExtension(info.format)
         }
         let finalM4AURL = baseTargetURL
         let finalMP3URL = baseTargetURL.deletingPathExtension().appendingPathExtension("mp3")
-        let finalDestinationURL = saveAsMP3 ? finalMP3URL : finalM4AURL
-
-        let sysURLSnapshot = self.packageURL?.appendingPathComponent("sys.\(self.fileFormat)") ?? self.audioFile1?.url
-        let micURLSnapshot = self.packageURL?.appendingPathComponent("mic.\(self.fileFormat)") ?? self.audioFile2?.url
-        let sysVolSnapshot = self.sysVol
-        let micVolSnapshot = self.micVol
-        let encoderSnapshot = self.fileEncoder
-        let formatExtSnapshot = self.fileFormat
+        let finalDestinationURL = info.exportMP3 ? finalMP3URL : finalM4AURL
 
         // 同步登记, 保证 stopRecording() 返回时退出流程一定能看到整个导出链路 (含 MP3 二阶段转码)
         SCContext.beginAudioExport()
         Thread.detachNewThread {
             defer {
                 SCContext.endAudioExport()
-                DispatchQueue.main.async { self.exporting = false }
+                if let onFinish = onFinish { DispatchQueue.main.async(execute: onFinish) }
             }
-            DispatchQueue.main.async { self.exporting = true }
 
             let targetDir = finalDestinationURL.deletingLastPathComponent()
             let token = UUID().uuidString
-            let stagingAudioURL = targetDir.appendingPathComponent(".longtake-staging-\(token).\(formatExtSnapshot)")
+            let stagingAudioURL = targetDir.appendingPathComponent(".longtake-staging-\(token).\(info.format)")
             let stagingMP3URL = targetDir.appendingPathComponent(".longtake-staging-\(token).mp3")
             defer {
                 try? fd.removeItem(at: stagingAudioURL)
@@ -656,11 +694,8 @@ class AudioPlayerManager: ObservableObject {
             }
 
             do {
-                guard let sysURL = sysURLSnapshot, let micURL = micURLSnapshot else {
-                    throw NSError(domain: "LongTakeExportError", code: 1, userInfo: [NSLocalizedDescriptionKey: "Missing source audio track paths."])
-                }
-                let sysFile = try AVAudioFile(forReading: sysURL)
-                let micFile = try AVAudioFile(forReading: micURL)
+                let sysFile = try AVAudioFile(forReading: package.appendingPathComponent("sys.\(info.format)"))
+                let micFile = try AVAudioFile(forReading: package.appendingPathComponent("mic.\(info.format)"))
 
                 let renderSampleRate: Double = 48000.0
                 guard let renderFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: renderSampleRate, channels: 2, interleaved: false) else {
@@ -680,8 +715,8 @@ class AudioPlayerManager: ObservableObject {
                 offlineEngine.connect(nodeMic, to: mixer, format: micFile.processingFormat)
                 offlineEngine.connect(mixer, to: offlineEngine.mainMixerNode, format: renderFormat)
 
-                nodeSys.volume = sysVolSnapshot
-                nodeMic.volume = micVolSnapshot
+                nodeSys.volume = info.sysVol
+                nodeMic.volume = info.micVol
 
                 let maxFrames: AVAudioFrameCount = 4096
                 try offlineEngine.enableManualRenderingMode(.offline, format: renderFormat, maximumFrameCount: maxFrames)
@@ -700,7 +735,7 @@ class AudioPlayerManager: ObservableObject {
                 let micFramesAt48k = AVAudioFramePosition((Double(micFile.length) * renderSampleRate / max(1.0, micFile.processingFormat.sampleRate)).rounded(.up))
                 let totalFrames = max(AVAudioFramePosition(1024), max(sysFramesAt48k, micFramesAt48k))
 
-                let audioSettings = SCContext.updateAudioSettings(format: encoderSnapshot, rate: Int(renderSampleRate), forVideo: false)
+                let audioSettings = SCContext.updateAudioSettings(format: info.encoder, rate: Int(renderSampleRate), forVideo: false)
 
                 // 内部作用域确保 outputFile 在原子替换前彻底释放并完成 moov 索引写入
                 do {
@@ -743,7 +778,7 @@ class AudioPlayerManager: ObservableObject {
                     throw NSError(domain: "LongTakeExportError", code: 7, userInfo: [NSLocalizedDescriptionKey: "Rendered audio verification failed (size: \(stagedSize)B)."])
                 }
 
-                if saveAsMP3 {
+                if info.exportMP3 {
                     let mp3Done = DispatchSemaphore(value: 0)
                     var mp3Error: Error?
                     Task.detached(priority: .userInitiated) {
@@ -791,45 +826,6 @@ class AudioPlayerManager: ObservableObject {
                 SCContext.showNotification(title: "Failed to save file".local, body: "\(error.localizedDescription)", id: "quickrecorder.error.\(UUID().uuidString)")
             }
         }
-    }
-    
-    private func updateSysVol() {
-        playerNode1.volume = sysVol
-    }
-    
-    private func updateMicVol() {
-        playerNode2.volume = micVol
-    }
-    
-    private func showSavePanel(defaultFileName: String, exportMP3: Bool, completion: @escaping (URL?, Bool) -> Void) {
-        panel.isReleasedWhenClosed = true
-        panel.nameFieldStringValue = defaultFileName
-        panel.canCreateDirectories = true
-        panel.title = "Export Recording".local
-        
-        let checkBox = NSButton(checkboxWithTitle: "Export as MP3".local, target: self, action: #selector(checkBoxToggled(_:)))
-        checkBox.state = exportMP3 ? .on : .off
-        
-        let accessoryView = NSView(frame: NSRect(x: 0, y: 0, width: checkBox.frame.width, height: checkBox.frame.height))
-        accessoryView.addSubview(checkBox)
-        
-        panel.accessoryView = accessoryView
-        
-        panel.begin { response in
-            if response == .OK {
-                let exportAsMP3 = (checkBox.state == .on)
-                completion(self.panel.url, exportAsMP3)
-            } else {
-                completion(nil, false)
-            }
-        }
-    }
-    
-    @objc private func checkBoxToggled(_ sender: NSButton) {
-        panel.close()
-        panel = NSSavePanel()
-        exportMP3.toggle()
-        export()
     }
 }
 
