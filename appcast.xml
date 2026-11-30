@@ -6,6 +6,22 @@
     <description>Crash-resilient macOS screen &amp; dual-track audio recorder updates</description>
     <language>zh-cn</language>
     <item>
+      <title>LongTake 1.7 (Build 207)</title>
+      <pubDate>Mon, 30 Nov 2026 02:45:32 GMT</pubDate>
+      <sparkle:version>207</sparkle:version>
+      <sparkle:shortVersionString>1.7</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>12.3</sparkle:minimumSystemVersion>
+      <description><![CDATA[
+        <p>修复同时录制系统声音和麦克风时，点击停止可能导致应用退出、只留下 .qma 录制包的问题。</p>
+        <p>如果上一次导出中断，启动后会尝试从待恢复的双轨录音生成音频文件。请保留原始 .qma 包。</p>
+      ]]></description>
+      <enclosure
+        url="https://github.com/HazelKahlil/LongTake/releases/download/v1.7-build207/LongTake-1.7-build207-macOS.zip"
+        sparkle:edSignature="vTDRP60rxKbIccMjq3mB/x6Jqd9uRJ9UsJ1XU7X6oIIS5wcbjmR0L84p54wPT08/QtSqvWuxRACLpcXmuJHHDQ=="
+        length="5060575"
+        type="application/octet-stream" />
+    </item>
+    <item>
       <title>LongTake 1.7</title>
       <pubDate>Wed, 25 Nov 2026 03:53:11 +0000</pubDate>
       <sparkle:version>206</sparkle:version>
